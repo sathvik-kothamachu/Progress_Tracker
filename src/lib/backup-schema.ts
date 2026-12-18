@@ -1,0 +1,28 @@
+import { z } from "zod";
+
+export const trackerExportSchema = z.object({
+  schemaVersion: z.number().int().min(1),
+  exportedAt: z.string(),
+  appName: z.string().optional(),
+  learningPhases: z.array(z.any()).default([]),
+  weeks: z.array(z.any()).default([]),
+  sessions: z.array(z.any()).min(1, "Backup must contain curriculum sessions."),
+  topics: z.array(z.any()).default([]),
+  subtopics: z.array(z.any()).default([]),
+  customTasks: z.array(z.any()).default([]),
+  studyLogs: z.array(z.any()).default([]),
+  weeklyReviews: z.array(z.any()).default([]),
+  monthlyReviews: z.array(z.any()).default([]),
+  projects: z.array(z.any()).default([]),
+  projectMilestones: z.array(z.any()).default([]),
+  resources: z.array(z.any()).default([]),
+  revisionQueue: z.array(z.any()).default([]),
+  ragExperiments: z.array(z.any()).default([]),
+  agentEvalCases: z.array(z.any()).default([]),
+  certDomains: z.array(z.any()).default([]),
+  certAttempts: z.array(z.any()).default([]),
+  certProfile: z.array(z.any()).default([]),
+  journalEntries: z.array(z.any()).default([]),
+  achievements: z.array(z.any()).default([]),
+  userPreferences: z.array(z.any()).default([]),
+});
