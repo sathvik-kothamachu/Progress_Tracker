@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { StudyTimerModal } from "@/components/modals/study-timer-modal";
 import { QuickAddModal } from "@/components/modals/quick-add-modal";
 import { GlobalSearchModal } from "@/components/modals/global-search-modal";
+import { CloudSyncModal } from "@/components/modals/cloud-sync-modal";
 
 const NAV_ITEMS = [
   { href: "/", label: "Daily plan", icon: CalendarCheck2 },
@@ -338,6 +339,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <StudyTimerModal />
       <QuickAddModal />
       <GlobalSearchModal />
+      <CloudSyncModal />
     </div>
   );
 }

@@ -13,8 +13,10 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  Cloud,
   Download,
   Flame,
+  Lock,
   Moon,
   Plus,
   RotateCcw,
@@ -85,6 +87,8 @@ export function DashboardView() {
     theme,
     toggleTheme,
     setQuickAddOpen,
+    setCloudModalOpen,
+    cloudSync,
     exportJsonBackup,
     importJsonBackup,
     resetProgress,
@@ -346,6 +350,44 @@ export function DashboardView() {
               {formatReadableDate(metrics.todayIso, data.preferences.timezone)}
             </span>
           </div>
+
+          {cloudSync.configured && (
+            <button
+              type="button"
+              onClick={() => setCloudModalOpen(true)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
+                cloudSync.status === "locked"
+                  ? "border-[#e6bd68]/50 bg-[#e6bd68]/15 text-[#b45309] dark:text-[#e6bd68]"
+                  : cloudSync.status === "synced"
+                  ? "border-[#45c49a]/40 bg-[#45c49a]/12 text-[#0d9468] dark:text-[#45c49a]"
+                  : cloudSync.status === "error"
+                  ? "border-[#f18b8b]/45 bg-[#f18b8b]/12 text-[#dc2626] dark:text-[#f18b8b]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+              )}
+              title="Supabase Cloud Sync Status"
+            >
+              {cloudSync.status === "locked" ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Unlock Cloud Sync</span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span>
+                    {cloudSync.status === "syncing"
+                      ? "Syncing..."
+                      : cloudSync.status === "synced"
+                      ? "Cloud Synced"
+                      : cloudSync.status === "error"
+                      ? "Sync Error"
+                      : "Cloud Ready"}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
 
           {metrics.missedSessions.length > 0 && (
             <Button

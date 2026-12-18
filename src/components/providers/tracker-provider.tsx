@@ -113,6 +113,7 @@ export interface CloudSyncState {
 }
 
 const SYNC_PASSKEY_STORAGE_KEY = "agentic-ai-tracker-sync-key";
+const CLOUD_TS_STORAGE_KEY = "agentic-ai-tracker-cloud-ts";
 
 function readStoredSyncPasskey(): string {
   if (typeof window === "undefined") return "";
@@ -121,6 +122,48 @@ function readStoredSyncPasskey(): string {
   } catch {
     return "";
   }
+}
+
+function readStoredCloudTs(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(CLOUD_TS_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredCloudTs(ts: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ts) {
+      window.localStorage.setItem(CLOUD_TS_STORAGE_KEY, ts);
+    } else {
+      window.localStorage.removeItem(CLOUD_TS_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function checkHasUserProgress(raw: {
+  sessions: CurriculumSession[];
+  subtopics: SubtopicItem[];
+  studyLogs: StudyLog[];
+  journalEntries: JournalEntry[];
+  ragExperiments: RagExperiment[];
+  agentEvalCases: AgentEvalCase[];
+  customTasks: CustomTask[];
+}): boolean {
+  return (
+    raw.sessions.some((s) => s.status !== "pending" || Boolean(s.notes)) ||
+    raw.subtopics.some((st) => st.completed) ||
+    raw.studyLogs.length > 0 ||
+    raw.journalEntries.length > 0 ||
+    raw.ragExperiments.length > 0 ||
+    raw.agentEvalCases.length > 0 ||
+    raw.customTasks.length > 0
+  );
 }
 
 function makeId(prefix: string): string {
@@ -143,6 +186,8 @@ interface TrackerContextValue {
   setQuickAddOpen: (open: boolean) => void;
   isSearchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
+  isCloudModalOpen: boolean;
+  setCloudModalOpen: (open: boolean) => void;
 
   // Timer
   timer: TimerState;
@@ -373,6 +418,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
   const [todayIso, setTodayIso] = useState<string>("2027-01-04");
   const [isQuickAddOpen, setQuickAddOpen] = useState(false);
   const [isSearchOpen, setSearchOpen] = useState(false);
+  const [isCloudModalOpen, setCloudModalOpen] = useState(false);
   const [syncPasskey, setSyncPasskeyState] = useState<string>(() =>
     readStoredSyncPasskey()
   );
@@ -567,20 +613,21 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        // If this browser has zero user progress yet and Supabase has a snapshot, restore it automatically
-        const hasLocalActivity =
-          raw.sessions.some((s) => s.status !== "pending" || Boolean(s.notes)) ||
-          raw.subtopics.some((st) => st.completed) ||
-          raw.studyLogs.length > 0 ||
-          raw.journalEntries.length > 0 ||
-          raw.ragExperiments.length > 0 ||
-          raw.agentEvalCases.length > 0 ||
-          raw.customTasks.length > 0;
+        const hasLocalActivity = checkHasUserProgress(raw);
+        const storedTs = readStoredCloudTs();
+        const cloudIsNewer =
+          Boolean(json.updatedAt) &&
+          (!storedTs || json.updatedAt! > storedTs);
 
-        if (!hasLocalActivity && json.hasSnapshot && json.payload) {
+        if (
+          json.hasSnapshot &&
+          json.payload &&
+          (!hasLocalActivity || (Boolean(storedTs) && cloudIsNewer))
+        ) {
           const validated = trackerExportSchema.safeParse(json.payload);
           if (validated.success) {
             await importTrackerBackup(validated.data as TrackerExportPayload);
+            if (json.updatedAt) writeStoredCloudTs(json.updatedAt);
             skipNextAutoSyncRef.current = true;
             await reload();
             if (!active) return;
@@ -592,9 +639,41 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
               cloudUpdatedAt: json.updatedAt ?? null,
               error: null,
             });
-            toast.success("Restored your progress from Supabase.");
+            toast.success("Synced latest progress from Supabase.");
             return;
           }
+        }
+
+        // If browser has local progress and cloud is completely empty, upload automatically
+        if (hasLocalActivity && !json.hasSnapshot) {
+          const payload = await exportAllTrackerData();
+          const upRes = await fetch("/api/sync", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(key ? { "x-sync-key": key } : {}),
+            },
+            body: JSON.stringify(payload),
+          });
+          if (upRes.ok) {
+            const upJson = (await upRes.json()) as { updatedAt?: string };
+            const ts = upJson.updatedAt ?? new Date().toISOString();
+            writeStoredCloudTs(ts);
+            if (!active) return;
+            setCloudSync({
+              configured: true,
+              requiresPasskey: Boolean(json.requiresPasskey),
+              status: "synced",
+              lastSyncedAt: ts,
+              cloudUpdatedAt: ts,
+              error: null,
+            });
+            return;
+          }
+        }
+
+        if (json.updatedAt && !storedTs && !hasLocalActivity) {
+          writeStoredCloudTs(json.updatedAt);
         }
 
         setCloudSync({
@@ -2013,6 +2092,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         requiresPasskey?: boolean;
         hasSnapshot?: boolean;
         updatedAt?: string | null;
+        payload?: unknown;
         error?: string;
       };
       if (!res.ok) {
@@ -2035,6 +2115,66 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         });
         return;
       }
+
+      const raw = await loadAllTrackerData();
+      const hasLocalActivity = checkHasUserProgress(raw);
+      const storedTs = readStoredCloudTs();
+      const cloudIsNewer =
+        Boolean(json.updatedAt) && (!storedTs || json.updatedAt! > storedTs);
+
+      // Auto-pull if this device is fresh OR cloud has newer updates from another device
+      if (
+        json.hasSnapshot &&
+        json.payload &&
+        (!hasLocalActivity || (Boolean(storedTs) && cloudIsNewer))
+      ) {
+        const validated = trackerExportSchema.safeParse(json.payload);
+        if (validated.success) {
+          await importTrackerBackup(validated.data as TrackerExportPayload);
+          if (json.updatedAt) writeStoredCloudTs(json.updatedAt);
+          skipNextAutoSyncRef.current = true;
+          await reload();
+          setCloudSync({
+            configured: true,
+            requiresPasskey: Boolean(json.requiresPasskey),
+            status: "synced",
+            lastSyncedAt: new Date().toISOString(),
+            cloudUpdatedAt: json.updatedAt ?? null,
+            error: null,
+          });
+          toast.success("Synced latest progress from Supabase.");
+          return;
+        }
+      }
+
+      // If this device already had local edits and cloud was empty, upload them automatically
+      if (hasLocalActivity && !json.hasSnapshot) {
+        const payload = await exportAllTrackerData();
+        const upRes = await fetch("/api/sync", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(key ? { "x-sync-key": key } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        if (upRes.ok) {
+          const upJson = (await upRes.json()) as { updatedAt?: string };
+          const ts = upJson.updatedAt ?? new Date().toISOString();
+          writeStoredCloudTs(ts);
+          setCloudSync({
+            configured: true,
+            requiresPasskey: Boolean(json.requiresPasskey),
+            status: "synced",
+            lastSyncedAt: ts,
+            cloudUpdatedAt: ts,
+            error: null,
+          });
+          toast.success("Uploaded your local progress to Supabase.");
+          return;
+        }
+      }
+
       setCloudSync((prev) => ({
         ...prev,
         configured: true,
@@ -2050,7 +2190,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         error: err instanceof Error ? err.message : "Network error",
       }));
     }
-  }, []);
+  }, [reload]);
 
   const pushToCloud = useCallback(
     async (opts?: { silent?: boolean; overridePasskey?: string }) => {
@@ -2100,6 +2240,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         const nowIso = json.updatedAt ?? new Date().toISOString();
+        writeStoredCloudTs(nowIso);
         setCloudSync((prev) => ({
           ...prev,
           configured: true,
@@ -2181,6 +2322,7 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
         ) as TrackerExportPayload;
         skipNextAutoSyncRef.current = true;
         await importTrackerBackup(validated);
+        if (json.updatedAt) writeStoredCloudTs(json.updatedAt);
         await reload();
         setCloudSync((prev) => ({
           ...prev,
@@ -2230,6 +2372,27 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     pushToCloud,
   ]);
 
+  // Check for newer updates from another device when returning to the tab
+  const lastVisibilityCheckRef = useRef<number>(0);
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      if (!cloudSync.configured || cloudSync.status === "locked" || cloudSync.status === "syncing") {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastVisibilityCheckRef.current < 10_000) return;
+      lastVisibilityCheckRef.current = now;
+      void checkCloudSync();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [cloudSync.configured, cloudSync.status, checkCloudSync]);
+
   const value: TrackerContextValue = {
     loading,
     data,
@@ -2241,6 +2404,8 @@ export function TrackerProvider({ children }: { children: React.ReactNode }) {
     setQuickAddOpen,
     isSearchOpen,
     setSearchOpen,
+    isCloudModalOpen,
+    setCloudModalOpen,
     timer,
     openTimer,
     closeTimer,
